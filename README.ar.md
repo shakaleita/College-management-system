@@ -2,6 +2,10 @@
 
 # إدارة الكليات
 
+
+![مخطط آلية عمل College Management](docs/portfolio-cover.svg)
+
+
 **الحلول الرقمية 9 | مختبر هندسة البرمجيات**
 
 [النسخة الإنجليزية](README.md) · [الشفرة المصدرية](https://github.com/shakaleita/College-management-system) · [تحميل المشروع](https://github.com/shakaleita/College-management-system/archive/refs/heads/main.zip) · [نتائج الاختبارات](https://github.com/shakaleita/College-management-system/actions)
