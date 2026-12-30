@@ -222,26 +222,18 @@ internal static class WebShell
                 string message; bool error=false;
                 try
                 {
-                    string command;
-                    if(form.ContainsKey("command"))
+                    if(form["op"].Count!=1)throw new ArgumentException("One operation required");
+                    var op=form["op"].ToString();
+                    var spec=Specs().SingleOrDefault(x=>x[0]==op)??throw new ArgumentException("Unknown operation");
+                    var pieces=new List<string>{op};
+                    for(var i=1;i<spec.Length;i++)
                     {
-                        if(form["command"].Count!=1)throw new ArgumentException("One command required");
-                        command=form["command"].ToString();
+                        var value=form["arg"+i].ToString();
+                        if(form["arg"+i].Count!=1||value.Contains('|'))throw new ArgumentException("Invalid field");
+                        if(i==spec.Length-1&&spec[i].EndsWith("-optional",StringComparison.Ordinal)&&string.IsNullOrWhiteSpace(value))break;
+                        pieces.Add(value);
                     }
-                    else
-                    {
-                        var op=form["op"].ToString();
-                        var spec=Specs().SingleOrDefault(x=>x[0]==op)??throw new ArgumentException("Unknown operation");
-                        var pieces=new List<string>{op};
-                        for(var i=1;i<spec.Length;i++)
-                        {
-                            var value=form["arg"+i].ToString();
-                            if(form["arg"+i].Count!=1||value.Contains('|'))throw new ArgumentException("Invalid field");
-                            if(i==spec.Length-1&&spec[i].EndsWith("-optional",StringComparison.Ordinal)&&string.IsNullOrWhiteSpace(value))break;
-                            pieces.Add(value);
-                        }
-                        command=string.Join("|",pieces);
-                    }
+                    string command=string.Join("|",pieces);
                     message=journal.Execute(command);
                 }
                 catch(Exception e) when(e is ArgumentException or InvalidOperationException or FormatException or OverflowException)
@@ -327,7 +319,11 @@ internal static class WebShell
                     if(!signedIn.IsSuccessStatusCode||!(await signedIn.Content.ReadAsStringAsync()).Contains("name=\"nonce\" value=\"1\"",StringComparison.Ordinal))throw new Exception("Login form failed");
                 async Task<HttpResponseMessage> Send(string key,string command,string? origin=null,string? host=null)
                 {
-                    using var request=new HttpRequestMessage(HttpMethod.Post,"/run"){Content=new FormUrlEncodedContent(new Dictionary<string,string>{{"token",key},{"nonce",nonce.ToString(CultureInfo.InvariantCulture)},{"command",command}})};
+                    var pieces=Fields.Parse(command);
+                    var fields=new Dictionary<string,string>{{"token",key},{"nonce",nonce.ToString(CultureInfo.InvariantCulture)},{"op",pieces[0]}};
+                    var spec=Specs().Single(x=>x[0]==pieces[0]);
+                    for(int i=1;i<spec.Length;i++)fields.Add("arg"+i,i<pieces.Length?pieces[i]:"");
+                    using var request=new HttpRequestMessage(HttpMethod.Post,"/run"){Content=new FormUrlEncodedContent(fields)};
                     if(origin is not null)request.Headers.Add("Origin",origin);
                     if(host is not null)request.Headers.Host=host;
                     return await client.SendAsync(request);
