@@ -1,5 +1,11 @@
 # College Management System
 
+<!-- DS9-discovery -->
+**College management system in C# and .NET 10 — source code, local demo and automated tests.**
+
+Course enrollment, student registration and capacity validation in a local college administration demo. Includes a browser workspace, terminal mode and guided engineering tour. A focused learning and portfolio project, not a production management system.
+<!-- /DS9-discovery -->
+
 <!-- DS9-tour-intro -->
 **A college system should never enrol a student into a course that is already full.**
 
