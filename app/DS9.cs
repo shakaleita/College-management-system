@@ -184,6 +184,7 @@ internal static class WebShell
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(o => { o.AddServerHeader=false; o.Listen(System.Net.IPAddress.Loopback,0); o.Limits.MaxRequestBodySize=8192; });
         var app=builder.Build();
+        long version=0;
         app.Use(async (context,next) =>
         {
             var request=context.Request;
@@ -207,7 +208,7 @@ internal static class WebShell
             if(!context.Request.HasFormContentType)return Results.StatusCode(415);
             var form=await context.Request.ReadFormAsync();
             if(form["token"].Count!=1||!Equal(form["token"].ToString(),token))return Results.StatusCode(403);
-            lock(journal)return Results.Content(Page(token,journal.Count,null,false,journal.Recent()),"text/html; charset=utf-8");
+            lock(journal){ version=checked(version+1); return Results.Content(Page(token,journal.Count,null,false,journal.Recent(),version),"text/html; charset=utf-8"); }
         });
         app.MapPost("/run",async (HttpContext context)=>
         {
@@ -216,6 +217,8 @@ internal static class WebShell
             if(form["token"].Count!=1||!Equal(form["token"].ToString(),token))return Results.StatusCode(403);
             lock(journal)
             {
+                if(form["nonce"].Count!=1||form["nonce"].ToString()!=version.ToString(CultureInfo.InvariantCulture)||version==0)return Results.StatusCode(409);
+                version=checked(version+1);
                 string message; bool error=false;
                 try
                 {
@@ -237,7 +240,7 @@ internal static class WebShell
                             if(i==spec.Length-1&&spec[i].EndsWith("-optional",StringComparison.Ordinal)&&string.IsNullOrWhiteSpace(value))break;
                             pieces.Add(value);
                         }
-                        command=string.Join('|',pieces);
+                        command=string.Join("|",pieces);
                     }
                     message=journal.Execute(command);
                 }
@@ -245,7 +248,7 @@ internal static class WebShell
                 {message="Rejected: "+e.Message;error=true;}
                 catch(Exception e) when(e is IOException or UnauthorizedAccessException)
                 {message="Storage operation failed. Stop the application and inspect the local data directory.";error=true;}
-                return Results.Content(Page(token,journal.Count,message,error,journal.Recent()),"text/html; charset=utf-8");
+                return Results.Content(Page(token,journal.Count,message,error,journal.Recent(),version),"text/html; charset=utf-8");
             }
         });
         return app;
@@ -253,7 +256,7 @@ internal static class WebShell
     private static string[][] Specs()=>DomainSession.Help.Replace("id[|prerequisite]","id|prerequisite-optional",StringComparison.Ordinal)
         .Split(';',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)
         .Select(x=>x.Split('|',StringSplitOptions.TrimEntries)).ToArray();
-    private static string Page(string? token,int count,string? message,bool error,string[] recent)
+    private static string Page(string? token,int count,string? message,bool error,string[] recent,long version=0)
     {
         var b=new System.Text.StringBuilder();
         b.Append("""
@@ -275,7 +278,7 @@ internal static class WebShell
             b.Append("<h2 style=\"margin-top:22px\">Operations</h2><div class=\"grid\">");
             foreach(var spec in Specs())
             {
-                b.Append("<section class=\"card\"><h3>").Append(H(spec[0])).Append("</h3><form method=\"post\" action=\"/run\"><input type=\"hidden\" name=\"token\" value=\"").Append(H(token)).Append("\"><input type=\"hidden\" name=\"op\" value=\"").Append(H(spec[0])).Append("\">");
+                b.Append("<section class=\"card\"><h3>").Append(H(spec[0])).Append("</h3><form method=\"post\" action=\"/run\"><input type=\"hidden\" name=\"token\" value=\"").Append(H(token)).Append("\"><input type=\"hidden\" name=\"nonce\" value=\"").Append(version).Append("\"><input type=\"hidden\" name=\"op\" value=\"").Append(H(spec[0])).Append("\">");
                 for(int i=1;i<spec.Length;i++)
                 {
                     string id=spec[0]+"-"+i;
@@ -319,9 +322,12 @@ internal static class WebShell
                 using var client=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false}){BaseAddress=new Uri(app.Urls.Single())};
                 using var login=await client.GetAsync("/");
                 if(!login.IsSuccessStatusCode||!login.Headers.Contains("Content-Security-Policy")||(await login.Content.ReadAsStringAsync()).Contains(token,StringComparison.Ordinal))throw new Exception("Login boundary failed");
+                long nonce=1;
+                using(var signedIn=await client.PostAsync("/login",new FormUrlEncodedContent(new Dictionary<string,string>{{"token",token}})))
+                    if(!signedIn.IsSuccessStatusCode||!(await signedIn.Content.ReadAsStringAsync()).Contains("name=\"nonce\" value=\"1\"",StringComparison.Ordinal))throw new Exception("Login form failed");
                 async Task<HttpResponseMessage> Send(string key,string command,string? origin=null,string? host=null)
                 {
-                    using var request=new HttpRequestMessage(HttpMethod.Post,"/run"){Content=new FormUrlEncodedContent(new Dictionary<string,string>{{"token",key},{"command",command}})};
+                    using var request=new HttpRequestMessage(HttpMethod.Post,"/run"){Content=new FormUrlEncodedContent(new Dictionary<string,string>{{"token",key},{"nonce",nonce.ToString(CultureInfo.InvariantCulture)},{"command",command}})};
                     if(origin is not null)request.Headers.Add("Origin",origin);
                     if(host is not null)request.Headers.Host=host;
                     return await client.SendAsync(request);
@@ -336,13 +342,16 @@ internal static class WebShell
                 {
                     using var response=await Send(token,line);
                     if(!response.IsSuccessStatusCode||(await response.Content.ReadAsStringAsync()).Contains("Rejected:",StringComparison.Ordinal))throw new Exception("Expected successful command");
+                    using(var replay=await Send(token,line)) if((int)replay.StatusCode!=409)throw new Exception("Browser replay was not rejected");
+                    nonce++;
                 }
                 int count=journal.Count;
                 using(var invalid=await Send(token,DomainSession.Rejected))
                     if(!(await invalid.Content.ReadAsStringAsync()).Contains("Rejected:",StringComparison.Ordinal)||journal.Count!=count)throw new Exception("Rejected operation committed");
+                nonce++;
                 using(var query=await Send(token,DomainSession.Query))
                     if(!(await query.Content.ReadAsStringAsync()).Contains(H(DomainSession.Expected),StringComparison.Ordinal))throw new Exception("Query mismatch");
-                Console.WriteLine("PASS: loopback host/origin restrictions, temporary key, rejected mutation, browser workflow");
+                Console.WriteLine("PASS: loopback host/origin restrictions, temporary key, stale form replay, rejected mutation, browser workflow");
             }
             finally{await app.StopAsync();}
         }
